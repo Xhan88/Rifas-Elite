@@ -60,7 +60,7 @@ export default function App() {
             disabled={store.activeEvent.status === 'FINISHED'}
           />
 
-          <PaymentMethodsAndFaq />
+          <PaymentMethodsAndFaq depositAccounts={store.depositAccounts} />
         </main>
       ) : (
         <AdminDashboard
@@ -68,6 +68,10 @@ export default function App() {
           activeEvent={store.activeEvent}
           onSelectEvent={store.setActiveEventId}
           tickets={store.activeTickets}
+          depositAccounts={store.depositAccounts}
+          onAddDepositAccount={store.addDepositAccount}
+          onUpdateDepositAccount={store.updateDepositAccount}
+          onDeleteDepositAccount={store.deleteDepositAccount}
           participants={store.participants}
           reservations={store.reservations}
           whatsappLogs={store.whatsappLogs}

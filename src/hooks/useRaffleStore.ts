@@ -14,6 +14,14 @@ import {
   WhatsappLog
 } from '../types/raffle';
 
+export interface DepositAccount {
+  id: string;
+  bank: string;
+  holderName: string;
+  accountNumber: string;
+  active: boolean;
+}
+
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
 
 export function useRaffleStore() {
@@ -22,6 +30,24 @@ export function useRaffleStore() {
   const [ticketsByEvent, setTicketsByEvent] = useState<Record<string, Ticket[]>>({
     [INITIAL_EVENT.id]: generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits)
   });
+
+  const [depositAccounts, setDepositAccounts] = useState<DepositAccount[]>([
+    {
+      id: 'CTA-01',
+      bank: 'BBVA México (SPEI)',
+      holderName: 'Promociones y Sorteos Élite S.A. de C.V.',
+      accountNumber: '012 320 01589423109 8',
+      active: true
+    },
+    {
+      id: 'CTA-02',
+      bank: 'Spin by OXXO',
+      holderName: 'Christian Martínez',
+      accountNumber: '4217 4700 8821 9043',
+      active: true
+    }
+  ]);
+
   const [participants, setParticipants] = useState<Record<string, Participant>>(INITIAL_PARTICIPANTS);
   const [reservations, setReservations] = useState<Reservation[]>(INITIAL_RESERVATIONS);
   const [whatsappLogs, setWhatsappLogs] = useState<WhatsappLog[]>([]);
@@ -66,6 +92,41 @@ export function useRaffleStore() {
       },
       ...prev
     ]);
+  };
+
+  const addDepositAccount = (data: Omit<DepositAccount, 'id'>, actor: string) => {
+    const newAccount: DepositAccount = {
+      ...data,
+      id: `CTA-${Date.now().toString().slice(-4)}`
+    };
+    setDepositAccounts((prev) => [...prev, newAccount]);
+    appendAudit(
+      actor,
+      'CUENTA_DEPOSITO_AGREGADA',
+      `Cuenta ${newAccount.bank} (${newAccount.accountNumber}) a nombre de ${newAccount.holderName}.`
+    );
+  };
+
+  const updateDepositAccount = (updated: DepositAccount, actor: string) => {
+    setDepositAccounts((prev) =>
+      prev.map((acc) => (acc.id === updated.id ? updated : acc))
+    );
+    appendAudit(
+      actor,
+      'CUENTA_DEPOSITO_EDITADA',
+      `Cuenta ${updated.id} modificada: ${updated.bank} | Titular: ${updated.holderName} | Cuenta: ${updated.accountNumber} (${updated.active ? 'Activa' : 'Oculta'}).`
+    );
+  };
+
+  const deleteDepositAccount = (id: string, actor: string) => {
+    const target = depositAccounts.find((a) => a.id === id);
+    if (!target) return;
+    setDepositAccounts((prev) => prev.filter((acc) => acc.id !== id));
+    appendAudit(
+      actor,
+      'CUENTA_DEPOSITO_ELIMINADA',
+      `Cuenta ${target.bank} (${target.accountNumber}) eliminada.`
+    );
   };
 
   const runSilentExpirationSweep = (forceExpireAllPending = false) => {
@@ -296,6 +357,10 @@ export function useRaffleStore() {
     activeEvent,
     setActiveEventId,
     activeTickets,
+    depositAccounts,
+    addDepositAccount,
+    updateDepositAccount,
+    deleteDepositAccount,
     participants,
     reservations,
     whatsappLogs,

@@ -1,14 +1,21 @@
 import React, { useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Clock,
+  CreditCard,
+  Edit3,
   FileCheck,
   History,
   MessageSquare,
+  Plus,
   PlusCircle,
+  Trash2,
   Trophy,
+  X,
   XCircle
 } from 'lucide-react';
+import { DepositAccount } from '../../hooks/useRaffleStore';
 import {
   AuditLog,
   Participant,
@@ -23,6 +30,10 @@ interface AdminDashboardProps {
   activeEvent: RaffleEvent;
   onSelectEvent: (id: string) => void;
   tickets: Ticket[];
+  depositAccounts: DepositAccount[];
+  onAddDepositAccount: (data: Omit<DepositAccount, 'id'>, actor: string) => void;
+  onUpdateDepositAccount: (updated: DepositAccount, actor: string) => void;
+  onDeleteDepositAccount: (id: string, actor: string) => void;
   participants: Record<string, Participant>;
   reservations: Reservation[];
   whatsappLogs: WhatsappLog[];
@@ -38,6 +49,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   activeEvent,
   onSelectEvent,
   tickets,
+  depositAccounts,
+  onAddDepositAccount,
+  onUpdateDepositAccount,
+  onDeleteDepositAccount,
   participants,
   reservations,
   whatsappLogs,
@@ -47,7 +62,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onCreateEvent,
   onSimulateExpiration
 }) => {
-  const [tab, setTab] = useState<'PAGOS' | 'SORTEO' | 'EVENTOS' | 'AUDITORIA'>('PAGOS');
+  const [tab, setTab] = useState<'PAGOS' | 'CUENTAS' | 'SORTEO' | 'EVENTOS' | 'AUDITORIA'>('PAGOS');
   const [actorRole, setActorRole] = useState<'Admin Principal' | 'Encargado de Pagos'>('Admin Principal');
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
   const [lotteryNumber, setLotteryNumber] = useState('');
@@ -59,6 +74,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newHero, setNewHero] = useState(
     'https://images.unsplash.com/photo-1503376780353-7e6692767b70?auto=format&fit=crop&w=1400&q=80'
   );
+
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState<DepositAccount | null>(null);
+
+  const [showNewAccount, setShowNewAccount] = useState(false);
+  const [newBank, setNewBank] = useState('');
+  const [newHolderName, setNewHolderName] = useState('');
+  const [newAccountNumber, setNewAccountNumber] = useState('');
 
   const eventReservations = reservations.filter((r) => r.eventId === activeEvent.id);
 
@@ -86,6 +109,47 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     );
     setNewTitle('');
     setTab('PAGOS');
+  };
+
+  const handleStartEditAccount = (acc: DepositAccount) => {
+    setEditingAccountId(acc.id);
+    setEditForm({ ...acc });
+  };
+
+  const handleSaveAccountEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editForm || !editForm.holderName.trim() || !editForm.accountNumber.trim()) return;
+
+    onUpdateDepositAccount(
+      {
+        ...editForm,
+        bank: editForm.bank.trim(),
+        holderName: editForm.holderName.trim(),
+        accountNumber: editForm.accountNumber.trim()
+      },
+      actorRole
+    );
+    setEditingAccountId(null);
+    setEditForm(null);
+  };
+
+  const handleAddAccount = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newBank.trim() || !newHolderName.trim() || !newAccountNumber.trim()) return;
+
+    onAddDepositAccount(
+      {
+        bank: newBank.trim(),
+        holderName: newHolderName.trim(),
+        accountNumber: newAccountNumber.trim(),
+        active: true
+      },
+      actorRole
+    );
+    setNewBank('');
+    setNewHolderName('');
+    setNewAccountNumber('');
+    setShowNewAccount(false);
   };
 
   return (
@@ -140,6 +204,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {(
           [
             ['PAGOS', 'Verificación de Pagos', FileCheck],
+            ['CUENTAS', 'Cuentas de Depósito', CreditCard],
             ['SORTEO', 'Cierre Lotería Nacional', Trophy],
             ['EVENTOS', 'Nuevo Evento (Directo)', PlusCircle],
             ['AUDITORIA', 'Auditoría y WhatsApp (3)', History]
@@ -225,6 +290,220 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {tab === 'CUENTAS' && (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-lg font-extrabold text-white">Cuentas Bancarias y Depósito</h3>
+              <p className="text-xs text-slate-400">
+                Edita el nombre del titular y el número de cuenta/CLABE en los que el usuario puede depositar.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={actorRole !== 'Admin Principal'}
+              onClick={() => setShowNewAccount((prev) => !prev)}
+              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 self-start"
+            >
+              <Plus className="w-4 h-4" /> Nueva Cuenta
+            </button>
+          </div>
+
+          {showNewAccount && actorRole === 'Admin Principal' && (
+            <form
+              onSubmit={handleAddAccount}
+              className="p-5 rounded-2xl bg-slate-900 border border-emerald-500/40 space-y-4 max-w-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-bold text-emerald-400">Agregar Cuenta de Depósito</h4>
+                <button
+                  type="button"
+                  onClick={() => setShowNewAccount(false)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">Banco / Método</label>
+                  <input
+                    type="text"
+                    value={newBank}
+                    onChange={(e) => setNewBank(e.target.value)}
+                    placeholder="Ej. Banorte / Spin OXXO"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">Nombre del Titular</label>
+                  <input
+                    type="text"
+                    value={newHolderName}
+                    onChange={(e) => setNewHolderName(e.target.value)}
+                    placeholder="Nombre completo"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">Número de Cuenta / CLABE</label>
+                  <input
+                    type="text"
+                    value={newAccountNumber}
+                    onChange={(e) => setNewAccountNumber(e.target.value)}
+                    placeholder="CLABE o tarjeta"
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono"
+                    required
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs"
+              >
+                Guardar Cuenta
+              </button>
+            </form>
+          )}
+
+          <div className="grid md:grid-cols-2 gap-4">
+            {depositAccounts.map((acc) => {
+              const isEditing = editingAccountId === acc.id && editForm;
+
+              return (
+                <div
+                  key={acc.id}
+                  className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3"
+                >
+                  {isEditing ? (
+                    <form onSubmit={handleSaveAccountEdit} className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-amber-400">Editando {acc.id}</span>
+                        <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editForm.active}
+                            onChange={(e) =>
+                              setEditForm({ ...editForm, active: e.target.checked })
+                            }
+                          />
+                          Activa
+                        </label>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">Banco / Método</label>
+                        <input
+                          type="text"
+                          value={editForm.bank}
+                          onChange={(e) => setEditForm({ ...editForm, bank: e.target.value })}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                          required
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Nombre del Titular
+                        </label>
+                        <input
+                          type="text"
+                          value={editForm.holderName}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, holderName: e.target.value })
+                          }
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                          required
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Número de Cuenta / CLABE
+                        </label>
+                        <input
+                          type="text"
+                          value={editForm.accountNumber}
+                          onChange={(e) =>
+                            setEditForm({ ...editForm, accountNumber: e.target.value })
+                          }
+                          className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono"
+                          required
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="submit"
+                          className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1"
+                        >
+                          <Check className="w-3.5 h-3.5" /> Guardar Cambios
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingAccountId(null);
+                            setEditForm(null);
+                          }}
+                          className="px-3 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-extrabold text-white">{acc.bank}</span>
+                        <span
+                          className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            acc.active
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {acc.active ? 'ACTIVA' : 'OCULTA'}
+                        </span>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
+                        <p className="text-xs text-slate-400">
+                          Titular: <strong className="text-slate-100">{acc.holderName}</strong>
+                        </p>
+                        <p className="text-sm font-mono font-bold text-emerald-400">
+                          {acc.accountNumber}
+                        </p>
+                      </div>
+
+                      {actorRole === 'Admin Principal' && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditAccount(acc)}
+                            className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-bold text-xs flex items-center gap-1"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" /> Editar Datos
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteDepositAccount(acc.id, actorRole)}
+                            className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-bold text-xs flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Eliminar
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

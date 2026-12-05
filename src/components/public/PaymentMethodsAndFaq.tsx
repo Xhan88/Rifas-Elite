@@ -1,7 +1,16 @@
 import React from 'react';
 import { Building2, HelpCircle, MessageCircle, Phone, Smartphone } from 'lucide-react';
+import { DepositAccount } from '../../hooks/useRaffleStore';
 
-export const PaymentMethodsAndFaq: React.FC = () => {
+interface PaymentMethodsAndFaqProps {
+  depositAccounts?: DepositAccount[];
+}
+
+export const PaymentMethodsAndFaq: React.FC<PaymentMethodsAndFaqProps> = ({
+  depositAccounts = []
+}) => {
+  const activeAccounts = depositAccounts.filter((acc) => acc.active);
+
   return (
     <>
       <section id="metodos-pago" className="border-t border-slate-800 bg-slate-900/40 py-12">
@@ -13,25 +22,44 @@ export const PaymentMethodsAndFaq: React.FC = () => {
             </p>
           </div>
 
-          <div className="grid md:grid-cols-2 gap-6">
-            <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
-              <div className="flex items-center gap-2 text-emerald-400 font-bold">
-                <Building2 className="w-5 h-5" /> Transferencia Bancaria SPEI
-              </div>
-              <p className="text-sm text-slate-300">Banco: <strong>BBVA México</strong></p>
-              <p className="text-sm font-mono text-white">CLABE: 012 320 01589423109 8</p>
-              <p className="text-xs text-slate-400">Beneficiario: Promociones y Sorteos Élite S.A. de C.V.</p>
+          {activeAccounts.length === 0 ? (
+            <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 text-sm text-slate-400">
+              No hay cuentas de depósito activas en este momento.
             </div>
+          ) : (
+            <div className="grid md:grid-cols-2 gap-6">
+              {activeAccounts.map((acc, index) => {
+                const isSpin = acc.bank.toLowerCase().includes('spin') || acc.bank.toLowerCase().includes('oxxo');
 
-            <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
-              <div className="flex items-center gap-2 text-amber-400 font-bold">
-                <Smartphone className="w-5 h-5" /> Spin by OXXO
-              </div>
-              <p className="text-sm text-slate-300">Depósito en tienda OXXO o transferencia Spin</p>
-              <p className="text-sm font-mono text-white">Tarjeta / Cuenta: 4217 4700 8821 9043</p>
-              <p className="text-xs text-slate-400">Conserva tu ticket impreso o captura digital para cargarlo en la web.</p>
+                return (
+                  <div
+                    key={acc.id}
+                    className="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-2"
+                  >
+                    <div
+                      className={`flex items-center gap-2 font-bold ${
+                        isSpin ? 'text-amber-400' : 'text-emerald-400'
+                      }`}
+                    >
+                      {isSpin ? (
+                        <Smartphone className="w-5 h-5" />
+                      ) : (
+                        <Building2 className="w-5 h-5" />
+                      )}
+                      {acc.bank}
+                    </div>
+                    <p className="text-sm font-mono text-white">
+                      {index === 0 && !isSpin ? 'CLABE / Cuenta: ' : 'Cuenta / Tarjeta: '}
+                      {acc.accountNumber}
+                    </p>
+                    <p className="text-xs text-slate-300">
+                      Titular: <strong className="text-white">{acc.holderName}</strong>
+                    </p>
+                  </div>
+                );
+              })}
             </div>
-          </div>
+          )}
         </div>
       </section>
 
