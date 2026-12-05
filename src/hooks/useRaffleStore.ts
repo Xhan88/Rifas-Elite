@@ -23,30 +23,89 @@ export interface DepositAccount {
 }
 
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
+const DEPOSIT_ACCOUNTS_STORAGE_KEY = 'rifas_elite_deposit_accounts_v1';
+const EVENTS_STORAGE_KEY = 'rifas_elite_events_v1';
+const ACTIVE_EVENT_ID_STORAGE_KEY = 'rifas_elite_active_event_id_v1';
+const TICKETS_BY_EVENT_STORAGE_KEY = 'rifas_elite_tickets_by_event_v1';
+
+const DEFAULT_DEPOSIT_ACCOUNTS: DepositAccount[] = [
+  {
+    id: 'CTA-01',
+    bank: 'BBVA México (SPEI)',
+    holderName: 'Promociones y Sorteos Élite S.A. de C.V.',
+    accountNumber: '012 320 01589423109 8',
+    active: true
+  },
+  {
+    id: 'CTA-02',
+    bank: 'Spin by OXXO',
+    holderName: 'Christian Martínez',
+    accountNumber: '4217 4700 8821 9043',
+    active: true
+  }
+];
+
+function readStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch (err) {
+    console.error(`Error leyendo ${key} de localStorage:`, err);
+    return fallback;
+  }
+}
+
+function writeStorage<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    console.error(`Error guardando ${key} en localStorage:`, err);
+  }
+}
 
 export function useRaffleStore() {
-  const [events, setEvents] = useState<RaffleEvent[]>([INITIAL_EVENT]);
-  const [activeEventId, setActiveEventId] = useState<string>(INITIAL_EVENT.id);
-  const [ticketsByEvent, setTicketsByEvent] = useState<Record<string, Ticket[]>>({
-    [INITIAL_EVENT.id]: generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits)
+  const [events, setEvents] = useState<RaffleEvent[]>(() => {
+    const saved = readStorage<RaffleEvent[]>(EVENTS_STORAGE_KEY, [INITIAL_EVENT]);
+    return Array.isArray(saved) && saved.length > 0 ? saved : [INITIAL_EVENT];
   });
 
-  const [depositAccounts, setDepositAccounts] = useState<DepositAccount[]>([
-    {
-      id: 'CTA-01',
-      bank: 'BBVA México (SPEI)',
-      holderName: 'Promociones y Sorteos Élite S.A. de C.V.',
-      accountNumber: '012 320 01589423109 8',
-      active: true
-    },
-    {
-      id: 'CTA-02',
-      bank: 'Spin by OXXO',
-      holderName: 'Christian Martínez',
-      accountNumber: '4217 4700 8821 9043',
-      active: true
-    }
-  ]);
+  const [activeEventId, setActiveEventId] = useState<string>(() => {
+    return readStorage<string>(ACTIVE_EVENT_ID_STORAGE_KEY, INITIAL_EVENT.id);
+  });
+
+  const [ticketsByEvent, setTicketsByEvent] = useState<Record<string, Ticket[]>>(() => {
+    const saved = readStorage<Record<string, Ticket[]>>(TICKETS_BY_EVENT_STORAGE_KEY, {
+      [INITIAL_EVENT.id]: generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits)
+    });
+    return saved && typeof saved === 'object' ? saved : {
+      [INITIAL_EVENT.id]: generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits)
+    };
+  });
+
+  useEffect(() => {
+    writeStorage(EVENTS_STORAGE_KEY, events);
+  }, [events]);
+
+  useEffect(() => {
+    writeStorage(ACTIVE_EVENT_ID_STORAGE_KEY, activeEventId);
+  }, [activeEventId]);
+
+  useEffect(() => {
+    writeStorage(TICKETS_BY_EVENT_STORAGE_KEY, ticketsByEvent);
+  }, [ticketsByEvent]);
+
+  const [depositAccounts, setDepositAccounts] = useState<DepositAccount[]>(() => {
+    const saved = readStorage<DepositAccount[]>(
+      DEPOSIT_ACCOUNTS_STORAGE_KEY,
+      DEFAULT_DEPOSIT_ACCOUNTS
+    );
+    return Array.isArray(saved) ? saved : DEFAULT_DEPOSIT_ACCOUNTS;
+  });
+
+  useEffect(() => {
+    writeStorage(DEPOSIT_ACCOUNTS_STORAGE_KEY, depositAccounts);
+  }, [depositAccounts]);
 
   const [participants, setParticipants] = useState<Record<string, Participant>>(INITIAL_PARTICIPANTS);
   const [reservations, setReservations] = useState<Reservation[]>(INITIAL_RESERVATIONS);
@@ -337,19 +396,31 @@ export function useRaffleStore() {
 
   const createEvent = (data: Omit<RaffleEvent, 'id' | 'status' | 'digits'>, actor: string) => {
     const digits = Math.max(4, String(data.totalTickets - 1).length);
+    const eventId = `EVT-${Date.now().toString().slice(-6)}`;
     const newEvent: RaffleEvent = {
       ...data,
-      id: `EVT-${Date.now().toString().slice(-6)}`,
+      id: eventId,
       digits,
       status: 'ACTIVE'
     };
+
+    const freshTickets = generateTickets(newEvent.totalTickets, digits).map((t) => ({
+      ...t,
+      status: 'AVAILABLE' as const,
+      reservationId: undefined
+    }));
+
     setEvents((prev) => [newEvent, ...prev]);
     setTicketsByEvent((prev) => ({
       ...prev,
-      [newEvent.id]: generateTickets(newEvent.totalTickets, digits)
+      [eventId]: freshTickets
     }));
-    setActiveEventId(newEvent.id);
-    appendAudit(actor, 'CREACION_EVENTO', `Nuevo evento "${newEvent.title}" publicado con ${newEvent.totalTickets} boletos.`);
+    setActiveEventId(eventId);
+    appendAudit(
+      actor,
+      'CREACION_EVENTO',
+      `Nuevo evento "${newEvent.title}" publicado con ${newEvent.totalTickets} boletos disponibles a $${newEvent.ticketPrice} MXN.`
+    );
   };
 
   return {
