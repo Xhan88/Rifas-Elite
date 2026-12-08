@@ -22,11 +22,16 @@ export interface DepositAccount {
   active: boolean;
 }
 
+export type ReservationWithReceipt = Reservation & {
+  receiptImageUrl?: string;
+};
+
 const THREE_HOURS_MS = 3 * 60 * 60 * 1000;
 const DEPOSIT_ACCOUNTS_STORAGE_KEY = 'rifas_elite_deposit_accounts_v1';
 const EVENTS_STORAGE_KEY = 'rifas_elite_events_v1';
 const ACTIVE_EVENT_ID_STORAGE_KEY = 'rifas_elite_active_event_id_v1';
 const TICKETS_BY_EVENT_STORAGE_KEY = 'rifas_elite_tickets_by_event_v1';
+const RESERVATIONS_STORAGE_KEY = 'rifas_elite_reservations_v1';
 
 const DEFAULT_DEPOSIT_ACCOUNTS: DepositAccount[] = [
   {
@@ -78,9 +83,11 @@ export function useRaffleStore() {
     const saved = readStorage<Record<string, Ticket[]>>(TICKETS_BY_EVENT_STORAGE_KEY, {
       [INITIAL_EVENT.id]: generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits)
     });
-    return saved && typeof saved === 'object' ? saved : {
-      [INITIAL_EVENT.id]: generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits)
-    };
+    return saved && typeof saved === 'object'
+      ? saved
+      : {
+          [INITIAL_EVENT.id]: generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits)
+        };
   });
 
   useEffect(() => {
@@ -108,7 +115,18 @@ export function useRaffleStore() {
   }, [depositAccounts]);
 
   const [participants, setParticipants] = useState<Record<string, Participant>>(INITIAL_PARTICIPANTS);
-  const [reservations, setReservations] = useState<Reservation[]>(INITIAL_RESERVATIONS);
+  const [reservations, setReservations] = useState<ReservationWithReceipt[]>(() => {
+    const saved = readStorage<ReservationWithReceipt[]>(
+      RESERVATIONS_STORAGE_KEY,
+      INITIAL_RESERVATIONS
+    );
+    return Array.isArray(saved) ? saved : INITIAL_RESERVATIONS;
+  });
+
+  useEffect(() => {
+    writeStorage(RESERVATIONS_STORAGE_KEY, reservations);
+  }, [reservations]);
+
   const [whatsappLogs, setWhatsappLogs] = useState<WhatsappLog[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([
     {
@@ -251,7 +269,7 @@ export function useRaffleStore() {
     }
 
     const now = Date.now();
-    const newRes: Reservation = {
+    const newRes: ReservationWithReceipt = {
       id: `RES-${Math.floor(100000 + Math.random() * 900000)}`,
       eventId: activeEvent.id,
       participantWhatsapp: finalParticipant.whatsapp,
@@ -284,7 +302,8 @@ export function useRaffleStore() {
   const uploadReceipt = (
     reservationId: string,
     paymentMethod: 'SPEI' | 'SPIN_OXXO',
-    receiptFileName: string
+    receiptFileName: string,
+    receiptImageUrl?: string
   ) => {
     setReservations((prev) =>
       prev.map((r) =>
@@ -293,6 +312,7 @@ export function useRaffleStore() {
               ...r,
               paymentMethod,
               receiptFileName,
+              receiptImageUrl: receiptImageUrl ?? r.receiptImageUrl,
               receiptUploadedAt: new Date().toLocaleString('es-MX')
             }
           : r

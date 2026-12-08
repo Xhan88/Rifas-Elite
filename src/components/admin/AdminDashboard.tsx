@@ -5,6 +5,7 @@ import {
   Clock,
   CreditCard,
   Edit3,
+  Eye,
   FileCheck,
   History,
   MessageSquare,
@@ -15,7 +16,7 @@ import {
   X,
   XCircle
 } from 'lucide-react';
-import { DepositAccount } from '../../hooks/useRaffleStore';
+import { DepositAccount, ReservationWithReceipt } from '../../hooks/useRaffleStore';
 import {
   AuditLog,
   Participant,
@@ -67,6 +68,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
   const [lotteryNumber, setLotteryNumber] = useState('');
   const [drawResultMsg, setDrawResultMsg] = useState('');
+  const [inspectedReservation, setInspectedReservation] = useState<ReservationWithReceipt | null>(null);
 
   const [newTitle, setNewTitle] = useState('');
   const [newPrice, setNewPrice] = useState(250);
@@ -83,7 +85,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newHolderName, setNewHolderName] = useState('');
   const [newAccountNumber, setNewAccountNumber] = useState('');
 
-  const eventReservations = reservations.filter((r) => r.eventId === activeEvent.id);
+  const eventReservations = reservations.filter(
+    (r) => r.eventId === activeEvent.id
+  ) as ReservationWithReceipt[];
 
   const handleDrawSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -232,9 +236,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             return (
               <div
                 key={res.id}
-                className="p-5 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                className="p-5 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col lg:flex-row lg:items-start justify-between gap-4"
               >
-                <div className="space-y-1">
+                <div className="space-y-2 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="font-mono text-xs font-bold text-emerald-400">{res.id}</span>
                     <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-200">
@@ -251,13 +255,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <p className="text-xs text-slate-400">
                     Comprobante web:{' '}
                     {res.receiptFileName ? (
-                      <span className="text-sky-400 underline">
+                      <span className="text-sky-400 font-semibold">
                         {res.receiptFileName} ({res.paymentMethod})
                       </span>
                     ) : (
                       <span className="text-rose-400">Aún no subido por el participante</span>
                     )}
                   </p>
+
+                  {res.receiptImageUrl ? (
+                    <div className="pt-2 flex flex-col sm:flex-row sm:items-center gap-3">
+                      <img
+                        src={res.receiptImageUrl}
+                        alt={`Comprobante de ${res.id}`}
+                        onClick={() => setInspectedReservation(res)}
+                        className="w-44 h-28 object-cover rounded-xl border border-slate-700 hover:border-emerald-400 cursor-pointer transition"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setInspectedReservation(res)}
+                        className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-emerald-300 font-bold flex items-center gap-1.5 self-start"
+                      >
+                        <Eye className="w-4 h-4" /> Ver Comprobante Grande
+                      </button>
+                    </div>
+                  ) : (
+                    res.receiptFileName && (
+                      <p className="text-[11px] text-amber-400">
+                        Archivo registrado sin vista previa de imagen en esta sesión.
+                      </p>
+                    )
+                  )}
                 </div>
 
                 {res.status === 'PENDING_VERIFICATION' && (
@@ -290,6 +318,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {inspectedReservation && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-slate-900 border border-slate-700 p-6 space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-white">
+                  Comprobante — Folio {inspectedReservation.id}
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Método: <strong>{inspectedReservation.paymentMethod || 'No especificado'}</strong> •
+                  Monto: <strong>${inspectedReservation.totalAmount} MXN</strong> •
+                  Boletos: <span className="font-mono text-amber-300">{inspectedReservation.ticketNumbers.join(', ')}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedReservation(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {inspectedReservation.receiptImageUrl ? (
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex justify-center">
+                <img
+                  src={inspectedReservation.receiptImageUrl}
+                  alt={`Comprobante completo ${inspectedReservation.id}`}
+                  className="max-h-[65vh] w-auto object-contain rounded-lg"
+                />
+              </div>
+            ) : (
+              <p className="text-xs text-rose-400">Este folio no tiene imagen cargada.</p>
+            )}
+
+            <div className="flex items-center justify-between text-xs text-slate-400">
+              <span>Archivo: {inspectedReservation.receiptFileName || '—'}</span>
+              <span>Subido: {inspectedReservation.receiptUploadedAt || '—'}</span>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setInspectedReservation(null)}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+              >
+                Cerrar Vista
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
