@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { FileImage, Search, Upload, X } from 'lucide-react';
+import { FileImage, Smartphone, Upload, X } from 'lucide-react';
 import { Reservation } from '../../types/raffle';
 
 interface ReceiptUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   reservations: Reservation[];
+  activeEventId?: string;
   initialReservationId?: string;
   onUploadReceipt: (
     reservationId: string,
@@ -15,16 +16,22 @@ interface ReceiptUploadModalProps {
   ) => void;
 }
 
+const normalizeDigits = (val: string) => val.replace(/\D/g, '');
+const lastTenDigits = (val: string) => {
+  const digits = normalizeDigits(val);
+  return digits.length > 10 ? digits.slice(-10) : digits;
+};
+
 export const ReceiptUploadModal: React.FC<ReceiptUploadModalProps> = ({
   isOpen,
   onClose,
   reservations,
+  activeEventId,
   initialReservationId,
   onUploadReceipt
 }) => {
-  const [lookupQuery, setLookupQuery] = useState('');
+  const [whatsappQuery, setWhatsappQuery] = useState('');
   const [selectedResId, setSelectedResId] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState<'SPEI' | 'SPIN_OXXO'>('SPEI');
   const [fileName, setFileName] = useState('');
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | undefined>(undefined);
   const [errorMsg, setErrorMsg] = useState('');
@@ -34,45 +41,44 @@ export const ReceiptUploadModal: React.FC<ReceiptUploadModalProps> = ({
     if (isOpen) {
       setErrorMsg('');
       setSuccessMsg('');
-      if (initialReservationId) {
-        setSelectedResId(initialReservationId);
-        setLookupQuery(initialReservationId);
-      } else {
-        setSelectedResId('');
-        setLookupQuery('');
-      }
       setFileName('');
       setImagePreviewUrl(undefined);
+
+      if (initialReservationId) {
+        const preselected = reservations.find((r) => r.id === initialReservationId);
+        setSelectedResId(initialReservationId);
+        setWhatsappQuery(preselected ? lastTenDigits(preselected.participantWhatsapp) : '');
+      } else {
+        setSelectedResId('');
+        setWhatsappQuery('');
+      }
     }
-  }, [isOpen, initialReservationId]);
+  }, [isOpen, initialReservationId, reservations]);
 
-  const matchingReservations = useMemo(() => {
-    const q = lookupQuery.trim().toLowerCase();
-    if (!q) {
-      return reservations.filter((r) => r.status === 'PENDING_VERIFICATION');
-    }
+  const targetPhone10 = lastTenDigits(whatsappQuery);
 
-    const ticketTokens = q
-      .split(/[\s,]+/)
-      .map((token) => token.trim())
-      .filter(Boolean);
+  const eventReservations = useMemo(() => {
+    if (!activeEventId) return reservations;
+    return reservations.filter((r) => r.eventId === activeEventId);
+  }, [reservations, activeEventId]);
 
-    return reservations.filter((r) => {
-      const matchesId = r.id.toLowerCase().includes(q);
-      const matchesTickets =
-        ticketTokens.length > 0 &&
-        ticketTokens.every((token) =>
-          r.ticketNumbers.some((num) => num.toLowerCase().includes(token))
-        );
-      return matchesId || matchesTickets;
-    });
-  }, [lookupQuery, reservations]);
+  const userReservations = useMemo(() => {
+    if (targetPhone10.length < 10) return [];
+    return eventReservations.filter(
+      (r) => lastTenDigits(r.participantWhatsapp) === targetPhone10
+    );
+  }, [targetPhone10, eventReservations]);
+
+  const pendingReservations = useMemo(
+    () => userReservations.filter((r) => r.status === 'PENDING_VERIFICATION'),
+    [userReservations]
+  );
 
   if (!isOpen) return null;
 
   const activeReservation =
-    reservations.find((r) => r.id === selectedResId) ||
-    (matchingReservations.length === 1 ? matchingReservations[0] : undefined);
+    pendingReservations.find((r) => r.id === selectedResId) ||
+    pendingReservations[0];
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -93,9 +99,13 @@ export const ReceiptUploadModal: React.FC<ReceiptUploadModalProps> = ({
     setErrorMsg('');
     setSuccessMsg('');
 
-    const targetId = activeReservation?.id || selectedResId.trim();
-    if (!targetId) {
-      setErrorMsg('Escribe tu número de registro o el número de boleto(s) que apartaste.');
+    if (targetPhone10.length < 10) {
+      setErrorMsg('Ingresa los 10 dígitos del WhatsApp con el que apartaste tus boletos.');
+      return;
+    }
+
+    if (!activeReservation) {
+      setErrorMsg('No tienes boletos pendientes de pago asociados a este número de WhatsApp en este evento.');
       return;
     }
 
@@ -104,8 +114,29 @@ export const ReceiptUploadModal: React.FC<ReceiptUploadModalProps> = ({
       return;
     }
 
-    onUploadReceipt(targetId, paymentMethod, fileName.trim(), imagePreviewUrl);
-    setSuccessMsg(`Comprobante cargado para el registro ${targetId}. Queda en revisión del administrador.`);
+    onUploadReceipt(activeReservation.id, 'SPEI', fileName.trim(), imagePreviewUrl);
+    setSuccessMsg(
+      `Comprobante enviado correctamente para tus boletos [${activeReservation.ticketNumbers.join(', ')}]. Queda en revisión del administrador.`
+    );
+  };
+
+  const getStatusBadge = (status: Reservation['status']) => {
+    if (status === 'PAID') {
+      return {
+        text: 'PAGADO',
+        className: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+      };
+    }
+    if (status === 'PENDING_VERIFICATION') {
+      return {
+        text: 'APARTADO / PENDIENTE',
+        className: 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+      };
+    }
+    return {
+      text: status === 'REJECTED' ? 'RECHAZADO' : 'VENCIDO / LIBERADO',
+      className: 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+    };
   };
 
   return (
@@ -115,7 +146,7 @@ export const ReceiptUploadModal: React.FC<ReceiptUploadModalProps> = ({
           <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
             <Upload className="w-5 h-5 text-emerald-400" /> Subir Comprobante de Pago
           </h3>
-          <button onClick={onClose} className="text-slate-400 hover:text-white">
+          <button type="button" onClick={onClose} className="text-slate-400 hover:text-white">
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -123,58 +154,83 @@ export const ReceiptUploadModal: React.FC<ReceiptUploadModalProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs text-slate-300 mb-1">
-              Número de Registro (Folio) o Número(s) de Boleto
+              Número de WhatsApp
             </label>
             <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Smartphone className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                type="text"
-                value={lookupQuery}
+                type="tel"
+                maxLength={10}
+                value={whatsappQuery}
                 onChange={(e) => {
-                  setLookupQuery(e.target.value);
+                  setWhatsappQuery(e.target.value.replace(/\D/g, ''));
                   setSelectedResId('');
                 }}
-                placeholder="Ej. RES-123456 o boleto 0007 (o varios: 0007, 0012)"
+                placeholder="Ej. 3312345678"
                 className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono"
               />
             </div>
           </div>
 
-          {matchingReservations.length > 0 && (
-            <div className="space-y-1.5">
-              <label className="block text-xs text-slate-400">Selecciona tu apartado encontrado:</label>
-              <select
-                value={activeReservation?.id || ''}
-                onChange={(e) => setSelectedResId(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-              >
-                <option value="">-- Elige un registro --</option>
-                {matchingReservations.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.id} • Boletos: {r.ticketNumbers.join(', ')} • ${r.totalAmount} MXN ({r.status})
-                  </option>
-                ))}
-              </select>
+          {targetPhone10.length === 10 && (
+            <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2.5">
+              <p className="text-xs font-bold text-slate-300">
+                Boletos en este evento para WhatsApp <span className="font-mono text-emerald-400">{targetPhone10}</span>:
+              </p>
+
+              {userReservations.length === 0 ? (
+                <p className="text-xs text-amber-400">
+                  No se encontraron boletos apartados ni pagados en este evento con este número de WhatsApp.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {userReservations.map((r) => {
+                    const badge = getStatusBadge(r.status);
+                    const isSelectable = r.status === 'PENDING_VERIFICATION';
+                    const isSelected = activeReservation?.id === r.id;
+
+                    return (
+                      <div
+                        key={r.id}
+                        onClick={() => isSelectable && setSelectedResId(r.id)}
+                        className={`p-3 rounded-xl border transition space-y-2 ${
+                          isSelected
+                            ? 'bg-slate-900 border-emerald-500/60'
+                            : 'bg-slate-900/60 border-slate-800'
+                        } ${isSelectable ? 'cursor-pointer hover:border-slate-600' : 'opacity-80'}`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-white">
+                            Total: ${r.totalAmount} MXN
+                          </span>
+                          <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${badge.className}`}>
+                            {badge.text}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {r.ticketNumbers.map((num) => (
+                            <span
+                              key={num}
+                              className="px-2.5 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono text-xs font-bold text-amber-300"
+                            >
+                              #{num}
+                            </span>
+                          ))}
+                        </div>
+
+                        {r.receiptFileName && (
+                          <p className="text-[11px] text-sky-400">
+                            Comprobante ya adjuntado: {r.receiptFileName}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
-
-          {lookupQuery.trim() && matchingReservations.length === 0 && (
-            <p className="text-xs text-amber-400">
-              No se encontró ningún apartado con ese folio o número de boleto.
-            </p>
-          )}
-
-          <div>
-            <label className="block text-xs text-slate-300 mb-1">Método de Pago Utilizado</label>
-            <select
-              value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value as 'SPEI' | 'SPIN_OXXO')}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-            >
-              <option value="SPEI">Transferencia Bancaria SPEI</option>
-              <option value="SPIN_OXXO">Spin by OXXO</option>
-            </select>
-          </div>
 
           <div>
             <label className="block text-xs text-slate-300 mb-1">Imagen del Comprobante</label>
