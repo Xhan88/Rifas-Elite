@@ -32,6 +32,7 @@ const EVENTS_STORAGE_KEY = 'rifas_elite_events_v1';
 const ACTIVE_EVENT_ID_STORAGE_KEY = 'rifas_elite_active_event_id_v1';
 const TICKETS_BY_EVENT_STORAGE_KEY = 'rifas_elite_tickets_by_event_v1';
 const RESERVATIONS_STORAGE_KEY = 'rifas_elite_reservations_v1';
+const PARTICIPANTS_STORAGE_KEY = 'rifas_elite_participants_v1';
 
 const DEFAULT_DEPOSIT_ACCOUNTS: DepositAccount[] = [
   {
@@ -67,6 +68,11 @@ function writeStorage<T>(key: string, value: T): void {
   } catch (err) {
     console.error(`Error guardando ${key} en localStorage:`, err);
   }
+}
+
+function normalizePhone10(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  return digits.length > 10 ? digits.slice(-10) : digits;
 }
 
 export function useRaffleStore() {
@@ -114,7 +120,18 @@ export function useRaffleStore() {
     writeStorage(DEPOSIT_ACCOUNTS_STORAGE_KEY, depositAccounts);
   }, [depositAccounts]);
 
-  const [participants, setParticipants] = useState<Record<string, Participant>>(INITIAL_PARTICIPANTS);
+  const [participants, setParticipants] = useState<Record<string, Participant>>(() => {
+    const saved = readStorage<Record<string, Participant>>(
+      PARTICIPANTS_STORAGE_KEY,
+      INITIAL_PARTICIPANTS
+    );
+    return saved && typeof saved === 'object' ? saved : INITIAL_PARTICIPANTS;
+  });
+
+  useEffect(() => {
+    writeStorage(PARTICIPANTS_STORAGE_KEY, participants);
+  }, [participants]);
+
   const [reservations, setReservations] = useState<ReservationWithReceipt[]>(() => {
     const saved = readStorage<ReservationWithReceipt[]>(
       RESERVATIONS_STORAGE_KEY,
@@ -258,21 +275,25 @@ export function useRaffleStore() {
       };
     }
 
-    const existing = participants[participantInput.whatsapp];
-    const finalParticipant: Participant = existing || {
+    const phoneKey = normalizePhone10(participantInput.whatsapp) || participantInput.whatsapp;
+    const existing = participants[phoneKey] || participants[participantInput.whatsapp];
+    const finalParticipant: Participant = {
+      ...existing,
       ...participantInput,
-      registeredAt: new Date().toLocaleString('es-MX')
+      whatsapp: phoneKey,
+      registeredAt: existing?.registeredAt || new Date().toLocaleString('es-MX')
     };
 
-    if (!existing) {
-      setParticipants((prev) => ({ ...prev, [finalParticipant.whatsapp]: finalParticipant }));
-    }
+    setParticipants((prev) => ({
+      ...prev,
+      [phoneKey]: finalParticipant
+    }));
 
     const now = Date.now();
     const newRes: ReservationWithReceipt = {
       id: `RES-${Math.floor(100000 + Math.random() * 900000)}`,
       eventId: activeEvent.id,
-      participantWhatsapp: finalParticipant.whatsapp,
+      participantWhatsapp: phoneKey,
       ticketNumbers,
       totalAmount: ticketNumbers.length * activeEvent.ticketPrice,
       createdAt: now,
@@ -292,7 +313,7 @@ export function useRaffleStore() {
 
     sendWhatsappNotification(
       'APARTADO_REALIZADO',
-      finalParticipant.whatsapp,
+      phoneKey,
       `Hola ${finalParticipant.firstName}, tu apartado (${newRes.id}) por ${ticketNumbers.length} boleto(s) [${ticketNumbers.join(', ')}] quedó registrado. Tienes 3 horas para subir tu comprobante en la web.`
     );
 
@@ -386,7 +407,10 @@ export function useRaffleStore() {
     }
 
     const res = reservations.find((r) => r.id === ticket.reservationId);
-    const winner = res ? participants[res.participantWhatsapp] : undefined;
+    const winner = res
+      ? participants[res.participantWhatsapp] ||
+        participants[normalizePhone10(res.participantWhatsapp)]
+      : undefined;
 
     setEvents((prev) =>
       prev.map((e) =>
@@ -430,7 +454,15 @@ export function useRaffleStore() {
       reservationId: undefined
     }));
 
-    setEvents((prev) => [newEvent, ...prev]);
+    setReservations([]);
+    setEvents((prev) => [
+      newEvent,
+      ...prev.map((ev) => ({
+        ...ev,
+        status: 'FINISHED' as const,
+        finishedAt: ev.finishedAt || new Date().toLocaleString('es-MX')
+      }))
+    ]);
     setTicketsByEvent((prev) => ({
       ...prev,
       [eventId]: freshTickets
@@ -439,7 +471,7 @@ export function useRaffleStore() {
     appendAudit(
       actor,
       'CREACION_EVENTO',
-      `Nuevo evento "${newEvent.title}" publicado con ${newEvent.totalTickets} boletos disponibles a $${newEvent.ticketPrice} MXN.`
+      `Nuevo evento "${newEvent.title}" publicado con ${newEvent.totalTickets} boletos disponibles a $${newEvent.ticketPrice} MXN. Evento anterior cerrado e historial reiniciado.`
     );
   };
 

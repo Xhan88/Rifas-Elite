@@ -170,17 +170,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <select
-            value={activeEvent.id}
-            onChange={(e) => onSelectEvent(e.target.value)}
-            className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-          >
-            {events.map((ev) => (
-              <option key={ev.id} value={ev.id}>
-                {ev.id} — {ev.title} ({ev.status})
-              </option>
-            ))}
-          </select>
+
 
           <select
             value={actorRole}
@@ -229,10 +219,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         ))}
       </div>
 
-      {tab === 'PAGOS' && (
+ {tab === 'PAGOS' && (
         <div className="space-y-4">
           {eventReservations.map((res) => {
-            const person = participants[res.participantWhatsapp];
+            const cleanResWa = res.participantWhatsapp.replace(/\D/g, '').slice(-10);
+            const person =
+              participants[res.participantWhatsapp] ||
+              participants[cleanResWa] ||
+              Object.values(participants).find(
+                (p) => p.whatsapp.replace(/\D/g, '').slice(-10) === cleanResWa
+              );
+
+            const fullName = [person?.firstName, person?.lastName]
+              .filter(Boolean)
+              .join(' ')
+              .trim();
+
             return (
               <div
                 key={res.id}
@@ -246,7 +248,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </span>
                   </div>
                   <p className="text-sm font-bold text-white">
-                    {person?.firstName} {person?.lastName} ({person?.state}) — WA: {res.participantWhatsapp}
+                    {fullName || 'Participante sin nombre registrado'}
+                    {person?.state ? ` (${person.state})` : ''} — WA: {res.participantWhatsapp}
                   </p>
                   <p className="text-xs text-slate-300">
                     Boletos: <span className="font-mono text-amber-300">{res.ticketNumbers.join(', ')}</span> •
