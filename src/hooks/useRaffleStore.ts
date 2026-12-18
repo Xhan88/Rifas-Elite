@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   INITIAL_EVENT,
   INITIAL_PARTICIPANTS,
@@ -125,7 +125,7 @@ function mapReservationToDb(res: ReservationWithReceipt) {
 
 export function useRaffleStore() {
   const [events, setEvents] = useState<RaffleEvent[]>([INITIAL_EVENT]);
-  const [activeEventId, setActiveEventId] = useState<string>(INITIAL_EVENT.id);
+  const [activeEventId, setActiveEventIdState] = useState<string>(INITIAL_EVENT.id);
   const [ticketsByEvent, setTicketsByEvent] = useState<Record<string, Ticket[]>>({
     [INITIAL_EVENT.id]: generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits)
   });
@@ -146,12 +146,63 @@ export function useRaffleStore() {
   const activeEvent = events.find((e) => e.id === activeEventId) || events[0];
   const activeTickets = ticketsByEvent[activeEvent.id] || [];
 
-  const loadAllFromSupabase = async () => {
+  const reservationsRef = useRef(reservations);
+  reservationsRef.current = reservations;
+  const activeEventRef = useRef(activeEvent);
+  activeEventRef.current = activeEvent;
+
+  const loadEventScopedData = useCallback(async (eventId: string, eventMeta?: RaffleEvent) => {
+    const { data: dbTickets, error: tErr } = await supabase
+      .from('tickets')
+      .select('*')
+      .eq('event_id', eventId);
+
+    if (tErr) {
+      console.error('Error cargando boletos:', tErr);
+    } else if (dbTickets && dbTickets.length > 0) {
+      const sorted = [...dbTickets].sort((a, b) => a.number.localeCompare(b.number));
+      setTicketsByEvent((prev) => ({
+        ...prev,
+        [eventId]: sorted.map((t) => ({
+          number: t.number,
+          status: t.status,
+          reservationId: t.reservation_id ?? undefined
+        }))
+      }));
+    } else if (eventMeta) {
+      setTicketsByEvent((prev) => ({
+        ...prev,
+        [eventId]: generateTickets(eventMeta.totalTickets, eventMeta.digits)
+      }));
+    }
+
+    const { data: dbReservations, error: rErr } = await supabase
+      .from('reservations')
+      .select('*')
+      .eq('event_id', eventId)
+      .order('created_at', { ascending: false });
+
+    if (rErr) {
+      console.error('Error cargando reservas:', rErr);
+    } else {
+      setReservations((dbReservations ?? []).map(mapReservationFromDb));
+    }
+  }, []);
+
+  const setActiveEventId = useCallback(
+    async (eventId: string) => {
+      setActiveEventIdState(eventId);
+      const ev = events.find((e) => e.id === eventId);
+      await loadEventScopedData(eventId, ev);
+    },
+    [events, loadEventScopedData]
+  );
+
+  const loadAllFromSupabase = useCallback(async () => {
     try {
       const { data: dbEvents, error: evErr } = await supabase
         .from('events')
-        .select('*')
-        .order('created_at', { ascending: false });
+        .select('*');
 
       if (evErr) throw evErr;
 
@@ -176,7 +227,7 @@ export function useRaffleStore() {
           }))
         );
         setEvents([INITIAL_EVENT]);
-        setActiveEventId(INITIAL_EVENT.id);
+        setActiveEventIdState(INITIAL_EVENT.id);
         setTicketsByEvent({ [INITIAL_EVENT.id]: seedTickets });
         return;
       }
@@ -184,25 +235,13 @@ export function useRaffleStore() {
       const mappedEvents = dbEvents.map(mapEventFromDb);
       setEvents(mappedEvents);
 
-      const currentActive = mappedEvents.find((e) => e.status === 'ACTIVE') || mappedEvents[0];
-      setActiveEventId(currentActive.id);
+      const currentActive =
+        mappedEvents.find((e) => e.status === 'ACTIVE') ||
+        mappedEvents[mappedEvents.length - 1] ||
+        mappedEvents[0];
 
-      const { data: dbTickets } = await supabase
-        .from('tickets')
-        .select('*')
-        .eq('event_id', currentActive.id);
-
-      if (dbTickets && dbTickets.length > 0) {
-        const sorted = [...dbTickets].sort((a, b) => a.number.localeCompare(b.number));
-        setTicketsByEvent((prev) => ({
-          ...prev,
-          [currentActive.id]: sorted.map((t) => ({
-            number: t.number,
-            status: t.status,
-            reservationId: t.reservation_id ?? undefined
-          }))
-        }));
-      }
+      setActiveEventIdState(currentActive.id);
+      await loadEventScopedData(currentActive.id, currentActive);
 
       const { data: dbParticipants } = await supabase.from('participants').select('*');
       if (dbParticipants) {
@@ -218,16 +257,6 @@ export function useRaffleStore() {
           };
         }
         setParticipants(mapP);
-      }
-
-      const { data: dbReservations } = await supabase
-        .from('reservations')
-        .select('*')
-        .eq('event_id', currentActive.id)
-        .order('created_at', { ascending: false });
-
-      if (dbReservations) {
-        setReservations(dbReservations.map(mapReservationFromDb));
       }
 
       const { data: dbAccounts } = await supabase.from('deposit_accounts').select('*');
@@ -246,7 +275,6 @@ export function useRaffleStore() {
       const { data: dbAudit } = await supabase
         .from('audit_logs')
         .select('*')
-        .order('created_at', { ascending: false })
         .limit(50);
 
       if (dbAudit && dbAudit.length > 0) {
@@ -264,7 +292,6 @@ export function useRaffleStore() {
       const { data: dbWa } = await supabase
         .from('whatsapp_logs')
         .select('*')
-        .order('created_at', { ascending: false })
         .limit(50);
 
       if (dbWa) {
@@ -281,11 +308,32 @@ export function useRaffleStore() {
     } catch (err) {
       console.error('Error cargando datos desde Supabase:', err);
     }
-  };
+  }, [loadEventScopedData]);
 
   useEffect(() => {
     loadAllFromSupabase();
-  }, []);
+  }, [loadAllFromSupabase]);
+
+  useEffect(() => {
+    const channel = supabase
+      .channel('raffle-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'events' }, () => {
+        loadAllFromSupabase();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets' }, () => {
+        const currentId = activeEventRef.current?.id;
+        if (currentId) loadEventScopedData(currentId, activeEventRef.current);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, () => {
+        const currentId = activeEventRef.current?.id;
+        if (currentId) loadEventScopedData(currentId, activeEventRef.current);
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [loadAllFromSupabase, loadEventScopedData]);
 
   const appendAudit = async (actor: string, action: string, details: string) => {
     const newLog: AuditLog = {
@@ -296,13 +344,14 @@ export function useRaffleStore() {
       timestamp: new Date().toLocaleString('es-MX')
     };
     setAuditLogs((prev) => [newLog, ...prev]);
-    await supabase.from('audit_logs').insert({
+    const { error } = await supabase.from('audit_logs').insert({
       id: newLog.id,
       actor: newLog.actor,
       action: newLog.action,
       details: newLog.details,
       timestamp: newLog.timestamp
     });
+    if (error) console.error('Error guardando audit_log:', error);
   };
 
   const sendWhatsappNotification = async (
@@ -318,13 +367,14 @@ export function useRaffleStore() {
       sentAt: new Date().toLocaleString('es-MX')
     };
     setWhatsappLogs((prev) => [newLog, ...prev]);
-    await supabase.from('whatsapp_logs').insert({
+    const { error } = await supabase.from('whatsapp_logs').insert({
       id: newLog.id,
       type: newLog.type,
       to: newLog.to,
       message: newLog.message,
       sent_at: newLog.sentAt
     });
+    if (error) console.error('Error guardando whatsapp_log:', error);
   };
 
   const addDepositAccount = async (data: Omit<DepositAccount, 'id'>, actor: string) => {
@@ -380,9 +430,9 @@ export function useRaffleStore() {
     );
   };
 
-  const runSilentExpirationSweep = async (forceExpireAllPending = false) => {
+  const runSilentExpirationSweep = useCallback(async (forceExpireAllPending = false) => {
     const now = Date.now();
-    const expiredIds = reservations
+    const expiredIds = reservationsRef.current
       .filter(
         (r) =>
           r.status === 'PENDING_VERIFICATION' &&
@@ -392,23 +442,20 @@ export function useRaffleStore() {
 
     if (expiredIds.length === 0) return 0;
 
+    const currentEventId = activeEventRef.current.id;
     setReservations((prev) =>
       prev.map((r) => (expiredIds.includes(r.id) ? { ...r, status: 'EXPIRED' } : r))
     );
     setTicketsByEvent((prev) => ({
       ...prev,
-      [activeEvent.id]: (prev[activeEvent.id] || []).map((t) =>
+      [currentEventId]: (prev[currentEventId] || []).map((t) =>
         t.reservationId && expiredIds.includes(t.reservationId) && t.status === 'PENDING_VERIFICATION'
           ? { ...t, status: 'AVAILABLE', reservationId: undefined }
           : t
       )
     }));
 
-    await supabase
-      .from('reservations')
-      .update({ status: 'EXPIRED' })
-      .in('id', expiredIds);
-
+    await supabase.from('reservations').update({ status: 'EXPIRED' }).in('id', expiredIds);
     await supabase
       .from('tickets')
       .update({ status: 'AVAILABLE', reservation_id: null })
@@ -416,14 +463,14 @@ export function useRaffleStore() {
       .eq('status', 'PENDING_VERIFICATION');
 
     return expiredIds.length;
-  };
+  }, []);
 
   useEffect(() => {
     const timer = setInterval(() => {
       runSilentExpirationSweep(false);
     }, 30000);
     return () => clearInterval(timer);
-  });
+  }, [runSilentExpirationSweep]);
 
   const createReservation = async (
     ticketNumbers: string[],
@@ -479,7 +526,11 @@ export function useRaffleStore() {
       registered_at: finalParticipant.registeredAt
     });
 
-    await supabase.from('reservations').insert(mapReservationToDb(newRes));
+    const { error: resErr } = await supabase.from('reservations').insert(mapReservationToDb(newRes));
+    if (resErr) {
+      console.error('Error guardando reserva:', resErr);
+      return { ok: false, error: 'No se pudo guardar la reserva en la nube.' };
+    }
 
     await supabase
       .from('tickets')
@@ -715,14 +766,19 @@ export function useRaffleStore() {
       ...prev,
       [eventId]: freshTickets
     }));
-    setActiveEventId(eventId);
+    setActiveEventIdState(eventId);
 
-    await supabase
+    const { error: updErr } = await supabase
       .from('events')
       .update({ status: 'FINISHED', finished_at: finishedAt })
       .neq('id', eventId);
+    if (updErr) console.error('Error cerrando eventos anteriores:', updErr);
 
-    await supabase.from('events').insert(mapEventToDb(newEvent));
+    const { error: insErr } = await supabase.from('events').insert(mapEventToDb(newEvent));
+    if (insErr) {
+      console.error('Error insertando evento nuevo:', insErr);
+      return;
+    }
 
     const chunkSize = 500;
     for (let i = 0; i < freshTickets.length; i += chunkSize) {
@@ -732,7 +788,11 @@ export function useRaffleStore() {
         status: t.status,
         reservation_id: null
       }));
-      await supabase.from('tickets').insert(batch);
+      const { error: tErr } = await supabase.from('tickets').insert(batch);
+      if (tErr) {
+        console.error('Error insertando lote de boletos:', tErr);
+        break;
+      }
     }
 
     await appendAudit(
