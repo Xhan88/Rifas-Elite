@@ -150,7 +150,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             className="px-3 py-2 rounded-lg text-slate-200 hover:bg-slate-900 hover:text-emerald-400 flex items-center gap-2"
           >
             <Ticket className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>Boletos disponibles</span>
+             <span>Boletos disponibles</span>
           </a>
           <a
             href="#metodos-pago"
