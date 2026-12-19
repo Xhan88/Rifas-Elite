@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  INITIAL_EVENT,
-  INITIAL_PARTICIPANTS,
-  INITIAL_RESERVATIONS,
-  generateTickets
-} from '../data/mockData';
+import { generateTickets } from '../data/mockData';
 import { supabase } from '../lib/supabase';
 import {
   AuditLog,
@@ -21,6 +16,16 @@ export interface DepositAccount {
   holderName: string;
   accountNumber: string;
   active: boolean;
+}
+
+export interface WinnerRecord {
+  id: string;
+  eventTitle: string;
+  winningNumber: string;
+  winnerName: string;
+  winnerWhatsapp?: string;
+  ticketNumbers: string[];
+  createdAt?: string;
 }
 
 export type ReservationWithReceipt = Reservation & {
@@ -123,28 +128,32 @@ function mapReservationToDb(res: ReservationWithReceipt) {
   };
 }
 
-export function useRaffleStore() {
-  const [events, setEvents] = useState<RaffleEvent[]>([INITIAL_EVENT]);
-  const [activeEventId, setActiveEventIdState] = useState<string>(INITIAL_EVENT.id);
-  const [ticketsByEvent, setTicketsByEvent] = useState<Record<string, Ticket[]>>({
-    [INITIAL_EVENT.id]: generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits)
-  });
-  const [depositAccounts, setDepositAccounts] = useState<DepositAccount[]>(DEFAULT_DEPOSIT_ACCOUNTS);
-  const [participants, setParticipants] = useState<Record<string, Participant>>(INITIAL_PARTICIPANTS);
-  const [reservations, setReservations] = useState<ReservationWithReceipt[]>(INITIAL_RESERVATIONS);
-  const [whatsappLogs, setWhatsappLogs] = useState<WhatsappLog[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([
-    {
-      id: 'AUD-01',
-      actor: 'Admin Principal',
-      action: 'PUBLICACION_EVENTO',
-      details: 'Evento EVT-2026-01 publicado directamente sin borrador.',
-      timestamp: '2026-11-25 09:00:00'
-    }
-  ]);
+function mapWinnerFromDb(row: any): WinnerRecord {
+  return {
+    id: row.id,
+    eventTitle: row.event_title,
+    winningNumber: row.winning_number,
+    winnerName: row.winner_name,
+    winnerWhatsapp: row.winner_whatsapp ?? undefined,
+    ticketNumbers: row.ticket_numbers ?? [],
+    createdAt: row.created_at ?? undefined
+  };
+}
 
-  const activeEvent = events.find((e) => e.id === activeEventId) || events[0];
-  const activeTickets = ticketsByEvent[activeEvent.id] || [];
+export function useRaffleStore() {
+  const [events, setEvents] = useState<RaffleEvent[]>([]);
+  const [activeEventId, setActiveEventIdState] = useState<string>('');
+  const [ticketsByEvent, setTicketsByEvent] = useState<Record<string, Ticket[]>>({});
+  const [depositAccounts, setDepositAccounts] = useState<DepositAccount[]>(DEFAULT_DEPOSIT_ACCOUNTS);
+  const [participants, setParticipants] = useState<Record<string, Participant>>({});
+  const [reservations, setReservations] = useState<ReservationWithReceipt[]>([]);
+  const [winners, setWinners] = useState<WinnerRecord[]>([]);
+  const [whatsappLogs, setWhatsappLogs] = useState<WhatsappLog[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const activeEvent = events.find((e) => e.id === activeEventId) || events[0] || null;
+  const activeTickets = activeEvent ? ticketsByEvent[activeEvent.id] || [] : [];
 
   const reservationsRef = useRef(reservations);
   reservationsRef.current = reservations;
@@ -152,6 +161,11 @@ export function useRaffleStore() {
   activeEventRef.current = activeEvent;
 
   const loadEventScopedData = useCallback(async (eventId: string, eventMeta?: RaffleEvent) => {
+    if (!eventId) {
+      setReservations([]);
+      return;
+    }
+
     const { data: dbTickets, error: tErr } = await supabase
       .from('tickets')
       .select('*')
@@ -207,41 +221,22 @@ export function useRaffleStore() {
       if (evErr) throw evErr;
 
       if (!dbEvents || dbEvents.length === 0) {
-        const seedTickets = generateTickets(INITIAL_EVENT.totalTickets, INITIAL_EVENT.digits);
-        await supabase.from('events').upsert(mapEventToDb(INITIAL_EVENT));
-        await supabase.from('tickets').upsert(
-          seedTickets.map((t) => ({
-            event_id: INITIAL_EVENT.id,
-            number: t.number,
-            status: t.status,
-            reservation_id: null
-          }))
-        );
-        await supabase.from('deposit_accounts').upsert(
-          DEFAULT_DEPOSIT_ACCOUNTS.map((a) => ({
-            id: a.id,
-            bank: a.bank,
-            holder_name: a.holderName,
-            account_number: a.accountNumber,
-            active: a.active
-          }))
-        );
-        setEvents([INITIAL_EVENT]);
-        setActiveEventIdState(INITIAL_EVENT.id);
-        setTicketsByEvent({ [INITIAL_EVENT.id]: seedTickets });
-        return;
+        setEvents([]);
+        setActiveEventIdState('');
+        setTicketsByEvent({});
+        setReservations([]);
+      } else {
+        const mappedEvents = dbEvents.map(mapEventFromDb);
+        setEvents(mappedEvents);
+
+        const currentActive =
+          mappedEvents.find((e) => e.status === 'ACTIVE') ||
+          mappedEvents[mappedEvents.length - 1] ||
+          mappedEvents[0];
+
+        setActiveEventIdState(currentActive.id);
+        await loadEventScopedData(currentActive.id, currentActive);
       }
-
-      const mappedEvents = dbEvents.map(mapEventFromDb);
-      setEvents(mappedEvents);
-
-      const currentActive =
-        mappedEvents.find((e) => e.status === 'ACTIVE') ||
-        mappedEvents[mappedEvents.length - 1] ||
-        mappedEvents[0];
-
-      setActiveEventIdState(currentActive.id);
-      await loadEventScopedData(currentActive.id, currentActive);
 
       const { data: dbParticipants } = await supabase.from('participants').select('*');
       if (dbParticipants) {
@@ -272,12 +267,23 @@ export function useRaffleStore() {
         );
       }
 
+      const { data: dbWinners, error: winErr } = await supabase
+        .from('winners')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (winErr) {
+        console.error('Error cargando ganadores:', winErr);
+      } else if (dbWinners) {
+        setWinners(dbWinners.map(mapWinnerFromDb));
+      }
+
       const { data: dbAudit } = await supabase
         .from('audit_logs')
         .select('*')
         .limit(50);
 
-      if (dbAudit && dbAudit.length > 0) {
+      if (dbAudit) {
         setAuditLogs(
           dbAudit.map((l) => ({
             id: l.id,
@@ -307,6 +313,8 @@ export function useRaffleStore() {
       }
     } catch (err) {
       console.error('Error cargando datos desde Supabase:', err);
+    } finally {
+      setIsLoading(false);
     }
   }, [loadEventScopedData]);
 
@@ -321,12 +329,19 @@ export function useRaffleStore() {
         loadAllFromSupabase();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tickets' }, () => {
-        const currentId = activeEventRef.current?.id;
-        if (currentId) loadEventScopedData(currentId, activeEventRef.current);
+        const current = activeEventRef.current;
+        if (current) loadEventScopedData(current.id, current);
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, () => {
-        const currentId = activeEventRef.current?.id;
-        if (currentId) loadEventScopedData(currentId, activeEventRef.current);
+        const current = activeEventRef.current;
+        if (current) loadEventScopedData(current.id, current);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'winners' }, async () => {
+        const { data: dbWinners } = await supabase
+          .from('winners')
+          .select('*')
+          .order('created_at', { ascending: false });
+        if (dbWinners) setWinners(dbWinners.map(mapWinnerFromDb));
       })
       .subscribe();
 
@@ -431,6 +446,9 @@ export function useRaffleStore() {
   };
 
   const runSilentExpirationSweep = useCallback(async (forceExpireAllPending = false) => {
+    const current = activeEventRef.current;
+    if (!current) return 0;
+
     const now = Date.now();
     const expiredIds = reservationsRef.current
       .filter(
@@ -442,13 +460,12 @@ export function useRaffleStore() {
 
     if (expiredIds.length === 0) return 0;
 
-    const currentEventId = activeEventRef.current.id;
     setReservations((prev) =>
       prev.map((r) => (expiredIds.includes(r.id) ? { ...r, status: 'EXPIRED' } : r))
     );
     setTicketsByEvent((prev) => ({
       ...prev,
-      [currentEventId]: (prev[currentEventId] || []).map((t) =>
+      [current.id]: (prev[current.id] || []).map((t) =>
         t.reservationId && expiredIds.includes(t.reservationId) && t.status === 'PENDING_VERIFICATION'
           ? { ...t, status: 'AVAILABLE', reservationId: undefined }
           : t
@@ -476,6 +493,10 @@ export function useRaffleStore() {
     ticketNumbers: string[],
     participantInput: Omit<Participant, 'registeredAt'>
   ): Promise<{ ok: boolean; error?: string; reservation?: Reservation }> => {
+    if (!activeEvent) {
+      return { ok: false, error: 'No hay un evento activo en este momento.' };
+    }
+
     const unavailable = activeTickets.filter(
       (t) => ticketNumbers.includes(t.number) && t.status !== 'AVAILABLE'
     );
@@ -507,6 +528,28 @@ export function useRaffleStore() {
       status: 'PENDING_VERIFICATION'
     };
 
+    const { error: partErr } = await supabase.from('participants').upsert({
+      whatsapp: finalParticipant.whatsapp,
+      first_name: finalParticipant.firstName,
+      last_name: finalParticipant.lastName,
+      state: finalParticipant.state,
+      registered_at: finalParticipant.registeredAt
+    });
+    if (partErr) console.error('Error guardando participante:', partErr);
+
+    const { error: resErr } = await supabase.from('reservations').insert(mapReservationToDb(newRes));
+    if (resErr) {
+      console.error('Error guardando reserva:', resErr);
+      return { ok: false, error: 'No se pudo guardar la reserva en la nube.' };
+    }
+
+    const { error: tErr } = await supabase
+      .from('tickets')
+      .update({ status: 'PENDING_VERIFICATION', reservation_id: newRes.id })
+      .eq('event_id', activeEvent.id)
+      .in('number', ticketNumbers);
+    if (tErr) console.error('Error actualizando boletos:', tErr);
+
     setParticipants((prev) => ({ ...prev, [phoneKey]: finalParticipant }));
     setReservations((prev) => [newRes, ...prev]);
     setTicketsByEvent((prev) => ({
@@ -517,26 +560,6 @@ export function useRaffleStore() {
           : t
       )
     }));
-
-    await supabase.from('participants').upsert({
-      whatsapp: finalParticipant.whatsapp,
-      first_name: finalParticipant.firstName,
-      last_name: finalParticipant.lastName,
-      state: finalParticipant.state,
-      registered_at: finalParticipant.registeredAt
-    });
-
-    const { error: resErr } = await supabase.from('reservations').insert(mapReservationToDb(newRes));
-    if (resErr) {
-      console.error('Error guardando reserva:', resErr);
-      return { ok: false, error: 'No se pudo guardar la reserva en la nube.' };
-    }
-
-    await supabase
-      .from('tickets')
-      .update({ status: 'PENDING_VERIFICATION', reservation_id: newRes.id })
-      .eq('event_id', activeEvent.id)
-      .in('number', ticketNumbers);
 
     await sendWhatsappNotification(
       'APARTADO_REALIZADO',
@@ -554,23 +577,26 @@ export function useRaffleStore() {
     receiptImageUrl?: string
   ) => {
     let finalUrl = receiptImageUrl;
+    const eventFolder = activeEvent?.id || 'general';
 
     if (receiptImageUrl && receiptImageUrl.startsWith('data:')) {
       try {
         const res = await fetch(receiptImageUrl);
         const blob = await res.blob();
         const ext = blob.type.split('/')[1] || 'jpg';
-        const path = `${activeEvent.id}/${reservationId}-${Date.now()}.${ext}`;
+        const path = `${eventFolder}/${reservationId}-${Date.now()}.${ext}`;
         const { error: upErr } = await supabase.storage
           .from('receipts')
           .upload(path, blob, { upsert: true });
 
-        if (!upErr) {
+        if (upErr) {
+          console.error('Error subiendo comprobante a Storage:', upErr);
+        } else {
           const { data: pub } = supabase.storage.from('receipts').getPublicUrl(path);
           finalUrl = pub.publicUrl;
         }
       } catch (err) {
-        console.error('Error subiendo comprobante a Storage:', err);
+        console.error('Error procesando imagen de comprobante:', err);
       }
     }
 
@@ -590,7 +616,7 @@ export function useRaffleStore() {
       )
     );
 
-    await supabase
+    const { error: updErr } = await supabase
       .from('reservations')
       .update({
         payment_method: paymentMethod,
@@ -599,6 +625,8 @@ export function useRaffleStore() {
         receipt_uploaded_at: uploadedAt
       })
       .eq('id', reservationId);
+
+    if (updErr) console.error('Error actualizando comprobante en reservations:', updErr);
   };
 
   const verifyPayment = async (
@@ -673,6 +701,10 @@ export function useRaffleStore() {
   };
 
   const evaluateLotteryDraw = async (officialNumber: string, actor: string) => {
+    if (!activeEvent) {
+      return { won: false, message: 'No hay un evento activo para evaluar.' };
+    }
+
     const ticket = activeTickets.find((t) => t.number === officialNumber);
     if (!ticket || ticket.status !== 'PAID') {
       await appendAudit(
@@ -695,6 +727,28 @@ export function useRaffleStore() {
       : undefined;
 
     const finishedAt = new Date().toLocaleString('es-MX');
+    const winnerFullName = `${winner?.firstName ?? ''} ${winner?.lastName ?? ''}`.trim() || 'Ganador sin nombre';
+
+    const newWinnerRecord: WinnerRecord = {
+      id: `WIN-${Date.now()}`,
+      eventTitle: activeEvent.title,
+      winningNumber: officialNumber,
+      winnerName: winnerFullName,
+      winnerWhatsapp: winner?.whatsapp,
+      ticketNumbers: res?.ticketNumbers ?? [officialNumber]
+    };
+
+    const { error: winErr } = await supabase.from('winners').insert({
+      id: newWinnerRecord.id,
+      event_title: newWinnerRecord.eventTitle,
+      winning_number: newWinnerRecord.winningNumber,
+      winner_name: newWinnerRecord.winnerName,
+      winner_whatsapp: newWinnerRecord.winnerWhatsapp ?? null,
+      ticket_numbers: newWinnerRecord.ticketNumbers
+    });
+    if (winErr) console.error('Error guardando ganador:', winErr);
+
+    setWinners((prev) => [newWinnerRecord, ...prev]);
 
     setEvents((prev) =>
       prev.map((e) =>
@@ -723,13 +777,19 @@ export function useRaffleStore() {
     await appendAudit(
       actor,
       'EVENTO_FINALIZADO_GANADOR',
-      `Ganador confirmado: Boleto ${officialNumber} (${winner?.firstName} ${winner?.lastName}).`
+      `Ganador confirmado: Boleto ${officialNumber} (${winnerFullName}).`
     );
 
     return {
       won: true,
-      message: `¡GANADOR CONFIRMADO! Boleto #${officialNumber} perteneciente a ${winner?.firstName} ${winner?.lastName} (${winner?.state}).`
+      message: `¡GANADOR CONFIRMADO! Boleto #${officialNumber} perteneciente a ${winnerFullName}${winner?.state ? ` (${winner.state})` : ''}.`
     };
+  };
+
+  const deleteWinner = async (id: string) => {
+    setWinners((prev) => prev.filter((w) => w.id !== id));
+    const { error } = await supabase.from('winners').delete().eq('id', id);
+    if (error) console.error('Error eliminando ganador:', error);
   };
 
   const createEvent = async (
@@ -738,7 +798,6 @@ export function useRaffleStore() {
   ) => {
     const digits = Math.max(4, String(data.totalTickets - 1).length);
     const eventId = `EVT-${Date.now().toString().slice(-6)}`;
-    const finishedAt = new Date().toLocaleString('es-MX');
 
     const newEvent: RaffleEvent = {
       ...data,
@@ -753,33 +812,24 @@ export function useRaffleStore() {
       reservationId: undefined
     }));
 
-    setReservations([]);
-    setEvents((prev) => [
-      newEvent,
-      ...prev.map((ev) => ({
-        ...ev,
-        status: 'FINISHED' as const,
-        finishedAt: ev.finishedAt || finishedAt
-      }))
-    ]);
-    setTicketsByEvent((prev) => ({
-      ...prev,
-      [eventId]: freshTickets
-    }));
-    setActiveEventIdState(eventId);
+    // 1. Eliminar evento anterior por completo (reservas -> boletos -> eventos)
+    const { error: delResErr } = await supabase.from('reservations').delete().neq('id', '');
+    if (delResErr) console.error('Error limpiando reservas anteriores:', delResErr);
 
-    const { error: updErr } = await supabase
-      .from('events')
-      .update({ status: 'FINISHED', finished_at: finishedAt })
-      .neq('id', eventId);
-    if (updErr) console.error('Error cerrando eventos anteriores:', updErr);
+    const { error: delTickErr } = await supabase.from('tickets').delete().neq('event_id', '');
+    if (delTickErr) console.error('Error limpiando boletos anteriores:', delTickErr);
 
+    const { error: delEvErr } = await supabase.from('events').delete().neq('id', '');
+    if (delEvErr) console.error('Error limpiando eventos anteriores:', delEvErr);
+
+    // 2. Insertar el único evento nuevo
     const { error: insErr } = await supabase.from('events').insert(mapEventToDb(newEvent));
     if (insErr) {
       console.error('Error insertando evento nuevo:', insErr);
       return;
     }
 
+    // 3. Insertar sus boletos en lotes de 500
     const chunkSize = 500;
     for (let i = 0; i < freshTickets.length; i += chunkSize) {
       const batch = freshTickets.slice(i, i + chunkSize).map((t) => ({
@@ -795,14 +845,20 @@ export function useRaffleStore() {
       }
     }
 
+    setReservations([]);
+    setEvents([newEvent]);
+    setTicketsByEvent({ [eventId]: freshTickets });
+    setActiveEventIdState(eventId);
+
     await appendAudit(
       actor,
       'CREACION_EVENTO',
-      `Nuevo evento "${newEvent.title}" publicado con ${newEvent.totalTickets} boletos disponibles a $${newEvent.ticketPrice} MXN. Evento anterior cerrado.`
+      `Nuevo evento "${newEvent.title}" publicado con ${newEvent.totalTickets} boletos a $${newEvent.ticketPrice} MXN. Evento anterior eliminado.`
     );
   };
 
   return {
+    isLoading,
     events,
     activeEvent,
     setActiveEventId,
@@ -813,6 +869,8 @@ export function useRaffleStore() {
     deleteDepositAccount,
     participants,
     reservations,
+    winners,
+    deleteWinner,
     whatsappLogs,
     auditLogs,
     createReservation,

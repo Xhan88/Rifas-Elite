@@ -12,7 +12,7 @@ interface ReservationModalProps {
   onConfirmReservation: (
     ticketNumbers: string[],
     participant: Omit<Participant, 'registeredAt'>
-  ) => { ok: boolean; error?: string; reservation?: Reservation };
+  ) => Promise<{ ok: boolean; error?: string; reservation?: Reservation }>;
   onProceedToUpload: (reservationId: string) => void;
 }
 
@@ -31,6 +31,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
   const [state, setState] = useState('Jalisco');
   const [isLockedParticipant, setIsLockedParticipant] = useState(false);
   const [error, setError] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [createdReservation, setCreatedReservation] = useState<Reservation | null>(null);
 
   useEffect(() => {
@@ -46,11 +47,11 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
       setFirstName('');
       setLastName('');
     }
-  }, [whatsapp, participants]);
+  }, [whatsapp, participants, isLockedParticipant]);
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     const cleanPhone = whatsapp.replace(/\D/g, '');
@@ -63,24 +64,36 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
       return;
     }
 
-    const res = onConfirmReservation(selectedNumbers, {
-      whatsapp: cleanPhone,
-      firstName: firstName.trim(),
-      lastName: lastName.trim(),
-      state
-    });
+    setIsSubmitting(true);
+    try {
+      const res = await onConfirmReservation(selectedNumbers, {
+        whatsapp: cleanPhone,
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+        state
+      });
 
-    if (!res.ok) {
-      setError(res.error || 'No se pudo completar el apartado.');
-    } else if (res.reservation) {
-      setCreatedReservation(res.reservation);
+      if (!res.ok) {
+        setError(res.error || 'No se pudo completar el apartado.');
+      } else if (res.reservation) {
+        setCreatedReservation(res.reservation);
+      }
+    } catch (err) {
+      console.error('Error al confirmar apartado:', err);
+      setError('Ocurrió un error de conexión al apartar tus boletos.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-lg w-full p-6 space-y-5 relative">
-        <button onClick={onClose} className="absolute right-4 top-4 text-slate-400 hover:text-white">
+        <button
+          type="button"
+          onClick={onClose}
+          className="absolute right-4 top-4 text-slate-400 hover:text-white"
+        >
           <X className="w-5 h-5" />
         </button>
 
@@ -89,8 +102,12 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
             <div>
               <h3 className="text-xl font-extrabold text-white">Apartar Boletos Seleccionados</h3>
               <p className="text-xs text-slate-400 mt-1">
-                Boletos: <span className="text-emerald-400 font-mono">{selectedNumbers.join(', ')}</span> •
-                Total: <strong className="text-white">${selectedNumbers.length * ticketPrice} MXN</strong>
+                Boletos:{' '}
+                <span className="text-emerald-400 font-mono">{selectedNumbers.join(', ')}</span> •
+                Total:{' '}
+                <strong className="text-white">
+                  ${selectedNumbers.length * ticketPrice} MXN
+                </strong>
               </p>
             </div>
 
@@ -151,7 +168,9 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">Estado de la República</label>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Estado de la República
+                </label>
                 <select
                   disabled={isLockedParticipant}
                   value={state}
@@ -174,9 +193,12 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-sm"
+                disabled={isSubmitting}
+                className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-sm"
               >
-                Confirmar Apartado ({selectedNumbers.length} boletos)
+                {isSubmitting
+                  ? 'Guardando apartado...'
+                  : `Confirmar Apartado (${selectedNumbers.length} boletos)`}
               </button>
             </form>
           </>
@@ -185,13 +207,16 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
             <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
             <h3 className="text-xl font-extrabold text-white">¡Apartado Registrado!</h3>
             <p className="text-sm text-slate-300">
-              Folio de operación: <strong className="text-emerald-400">{createdReservation.id}</strong>
+              Folio de operación:{' '}
+              <strong className="text-emerald-400">{createdReservation.id}</strong>
             </p>
             <p className="text-xs text-slate-400">
-              Se envió notificación automática a tu WhatsApp ({createdReservation.participantWhatsapp}). Tienes 3 horas para realizar tu pago y subir el comprobante aquí en la web.
+              Se envió notificación automática a tu WhatsApp ({createdReservation.participantWhatsapp}).
+              Tienes 3 horas para realizar tu pago y subir el comprobante aquí en la web.
             </p>
             <div className="pt-2 flex flex-col gap-2">
               <button
+                type="button"
                 onClick={() => {
                   const id = createdReservation.id;
                   setCreatedReservation(null);
@@ -202,6 +227,7 @@ export const ReservationModal: React.FC<ReservationModalProps> = ({
                 Subir Comprobante de Pago Ahora
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setCreatedReservation(null);
                   onClose();

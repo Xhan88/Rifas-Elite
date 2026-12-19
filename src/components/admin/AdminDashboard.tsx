@@ -16,7 +16,11 @@ import {
   X,
   XCircle
 } from 'lucide-react';
-import { DepositAccount, ReservationWithReceipt } from '../../hooks/useRaffleStore';
+import {
+  DepositAccount,
+  ReservationWithReceipt,
+  WinnerRecord
+} from '../../hooks/useRaffleStore';
 import {
   AuditLog,
   Participant,
@@ -28,21 +32,34 @@ import {
 
 interface AdminDashboardProps {
   events: RaffleEvent[];
-  activeEvent: RaffleEvent;
+  activeEvent: RaffleEvent | null;
   onSelectEvent: (id: string) => void;
   tickets: Ticket[];
   depositAccounts: DepositAccount[];
-  onAddDepositAccount: (data: Omit<DepositAccount, 'id'>, actor: string) => void;
-  onUpdateDepositAccount: (updated: DepositAccount, actor: string) => void;
-  onDeleteDepositAccount: (id: string, actor: string) => void;
+  onAddDepositAccount: (data: Omit<DepositAccount, 'id'>, actor: string) => Promise<void> | void;
+  onUpdateDepositAccount: (updated: DepositAccount, actor: string) => Promise<void> | void;
+  onDeleteDepositAccount: (id: string, actor: string) => Promise<void> | void;
   participants: Record<string, Participant>;
   reservations: Reservation[];
+  winners?: WinnerRecord[];
+  onDeleteWinner?: (id: string) => Promise<void> | void;
   whatsappLogs: WhatsappLog[];
   auditLogs: AuditLog[];
-  onVerifyPayment: (id: string, approve: boolean, actor: string, reason?: string) => void;
-  onEvaluateDraw: (officialNumber: string, actor: string) => { won: boolean; message: string };
-  onCreateEvent: (data: Omit<RaffleEvent, 'id' | 'status' | 'digits'>, actor: string) => void;
-  onSimulateExpiration: () => number;
+  onVerifyPayment: (
+    id: string,
+    approve: boolean,
+    actor: string,
+    reason?: string
+  ) => Promise<void> | void;
+  onEvaluateDraw: (
+    officialNumber: string,
+    actor: string
+  ) => Promise<{ won: boolean; message: string }>;
+  onCreateEvent: (
+    data: Omit<RaffleEvent, 'id' | 'status' | 'digits'>,
+    actor: string
+  ) => Promise<void> | void;
+  onSimulateExpiration: () => Promise<number> | number;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -56,6 +73,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onDeleteDepositAccount,
   participants,
   reservations,
+  winners = [],
+  onDeleteWinner,
   whatsappLogs,
   auditLogs,
   onVerifyPayment,
@@ -68,6 +87,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({});
   const [lotteryNumber, setLotteryNumber] = useState('');
   const [drawResultMsg, setDrawResultMsg] = useState('');
+  const [isEvaluatingDraw, setIsEvaluatingDraw] = useState(false);
+  const [isCreatingEvent, setIsCreatingEvent] = useState(false);
   const [inspectedReservation, setInspectedReservation] = useState<ReservationWithReceipt | null>(null);
 
   const [newTitle, setNewTitle] = useState('');
@@ -85,34 +106,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [newHolderName, setNewHolderName] = useState('');
   const [newAccountNumber, setNewAccountNumber] = useState('');
 
-  const eventReservations = reservations.filter(
-    (r) => r.eventId === activeEvent.id
-  ) as ReservationWithReceipt[];
+  const eventReservations = activeEvent
+    ? (reservations.filter((r) => r.eventId === activeEvent.id) as ReservationWithReceipt[])
+    : [];
 
-  const handleDrawSubmit = (e: React.FormEvent) => {
+  const handleDrawSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!lotteryNumber.trim()) return;
-    const res = onEvaluateDraw(lotteryNumber.trim(), actorRole);
-    setDrawResultMsg(res.message);
+    if (!lotteryNumber.trim() || !activeEvent) return;
+    setIsEvaluatingDraw(true);
+    try {
+      const res = await onEvaluateDraw(lotteryNumber.trim(), actorRole);
+      setDrawResultMsg(res.message);
+    } finally {
+      setIsEvaluatingDraw(false);
+    }
   };
 
-  const handleCreateEventSubmit = (e: React.FormEvent) => {
+  const handleCreateEventSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
-    onCreateEvent(
-      {
-        title: newTitle.trim(),
-        subtitle: 'Sorteo oficial basado en Lotería Nacional',
-        ticketPrice: newPrice,
-        totalTickets: newTotal,
-        heroImage: newHero,
-        prizeImages: [newHero],
-        prizesDescription: [newTitle.trim()]
-      },
-      actorRole
-    );
-    setNewTitle('');
-    setTab('PAGOS');
+    setIsCreatingEvent(true);
+    try {
+      await onCreateEvent(
+        {
+          title: newTitle.trim(),
+          subtitle: 'Sorteo oficial basado en Lotería Nacional',
+          ticketPrice: newPrice,
+          totalTickets: newTotal,
+          heroImage: newHero,
+          prizeImages: [newHero],
+          prizesDescription: [newTitle.trim()]
+        },
+        actorRole
+      );
+      setNewTitle('');
+      setTab('PAGOS');
+    } finally {
+      setIsCreatingEvent(false);
+    }
   };
 
   const handleStartEditAccount = (acc: DepositAccount) => {
@@ -120,11 +151,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setEditForm({ ...acc });
   };
 
-  const handleSaveAccountEdit = (e: React.FormEvent) => {
+  const handleSaveAccountEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editForm || !editForm.holderName.trim() || !editForm.accountNumber.trim()) return;
 
-    onUpdateDepositAccount(
+    await onUpdateDepositAccount(
       {
         ...editForm,
         bank: editForm.bank.trim(),
@@ -137,11 +168,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setEditForm(null);
   };
 
-  const handleAddAccount = (e: React.FormEvent) => {
+  const handleAddAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBank.trim() || !newHolderName.trim() || !newAccountNumber.trim()) return;
 
-    onAddDepositAccount(
+    await onAddDepositAccount(
       {
         bank: newBank.trim(),
         holderName: newHolderName.trim(),
@@ -163,18 +194,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
             Centro Control Administrativo
           </span>
-          <h1 className="text-2xl font-extrabold text-white">{activeEvent.title}</h1>
+          <h1 className="text-2xl font-extrabold text-white">
+            {activeEvent ? activeEvent.title : 'Sin evento activo'}
+          </h1>
           <p className="text-xs text-slate-400">
-            Estado: <strong>{activeEvent.status}</strong> • Boletos totales: {tickets.length}
+            {activeEvent ? (
+              <>
+                Estado: <strong>{activeEvent.status}</strong> • Boletos totales: {tickets.length}
+              </>
+            ) : (
+              'Crea un evento en la pestaña "Nuevo Evento (Directo)" para iniciar.'
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-
+          {events.length > 1 && (
+            <select
+              value={activeEvent?.id || ''}
+              onChange={(e) => onSelectEvent(e.target.value)}
+              className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200"
+            >
+              {events.map((ev) => (
+                <option key={ev.id} value={ev.id}>
+                  {ev.title} ({ev.status})
+                </option>
+              ))}
+            </select>
+          )}
 
           <select
             value={actorRole}
-            onChange={(e) => setActorRole(e.target.value as 'Admin Principal' | 'Encargado de Pagos')}
+            onChange={(e) =>
+              setActorRole(e.target.value as 'Admin Principal' | 'Encargado de Pagos')
+            }
             className="px-3 py-2 rounded-xl bg-slate-950 border border-amber-500/40 text-xs text-amber-300 font-semibold"
           >
             <option value="Admin Principal">Rol: Admin Principal</option>
@@ -182,9 +235,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </select>
 
           <button
-            onClick={() => {
-              const released = onSimulateExpiration();
-              alert(`Barrido silencioso ejecutado. Apartados vencidos liberados sin mensaje: ${released}`);
+            type="button"
+            onClick={async () => {
+              const released = await onSimulateExpiration();
+              alert(
+                `Barrido silencioso ejecutado. Apartados vencidos liberados sin mensaje: ${released}`
+              );
             }}
             className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1.5"
           >
@@ -201,11 +257,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             ['CUENTAS', 'Cuentas de Depósito', CreditCard],
             ['SORTEO', 'Cierre Lotería Nacional', Trophy],
             ['EVENTOS', 'Nuevo Evento (Directo)', PlusCircle],
-            ['AUDITORIA', 'Auditoría y WhatsApp (3)', History]
+            ['AUDITORIA', `Auditoría y WhatsApp (${whatsappLogs.length})`, History]
           ] as const
         ).map(([key, label, Icon]) => (
           <button
             key={key}
+            type="button"
             onClick={() => setTab(key)}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold flex items-center gap-2 transition ${
               tab === key
@@ -219,8 +276,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         ))}
       </div>
 
- {tab === 'PAGOS' && (
+      {tab === 'PAGOS' && (
         <div className="space-y-4">
+          {eventReservations.length === 0 && (
+            <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 text-xs text-slate-400">
+              No hay apartados registrados para el evento actual.
+            </div>
+          )}
+
           {eventReservations.map((res) => {
             const cleanResWa = res.participantWhatsapp.replace(/\D/g, '').slice(-10);
             const person =
@@ -252,8 +315,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {person?.state ? ` (${person.state})` : ''} — WA: {res.participantWhatsapp}
                   </p>
                   <p className="text-xs text-slate-300">
-                    Boletos: <span className="font-mono text-amber-300">{res.ticketNumbers.join(', ')}</span> •
-                    Importe: <strong>${res.totalAmount} MXN</strong>
+                    Boletos:{' '}
+                    <span className="font-mono text-amber-300">
+                      {res.ticketNumbers.join(', ')}
+                    </span>{' '}
+                    • Importe: <strong>${res.totalAmount} MXN</strong>
                   </p>
                   <p className="text-xs text-slate-400">
                     Comprobante web:{' '}
@@ -303,12 +369,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
                     />
                     <button
+                      type="button"
                       onClick={() => onVerifyPayment(res.id, true, actorRole)}
                       className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1"
                     >
                       <CheckCircle2 className="w-4 h-4" /> Confirmar Pago
                     </button>
                     <button
+                      type="button"
                       onClick={() =>
                         onVerifyPayment(res.id, false, actorRole, rejectReasons[res.id])
                       }
@@ -334,8 +402,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h3>
                 <p className="text-xs text-slate-400">
                   Método: <strong>{inspectedReservation.paymentMethod || 'No especificado'}</strong> •
-                  Monto: <strong>${inspectedReservation.totalAmount} MXN</strong> •
-                  Boletos: <span className="font-mono text-amber-300">{inspectedReservation.ticketNumbers.join(', ')}</span>
+                  Monto: <strong>${inspectedReservation.totalAmount} MXN</strong> • Boletos:{' '}
+                  <span className="font-mono text-amber-300">
+                    {inspectedReservation.ticketNumbers.join(', ')}
+                  </span>
                 </p>
               </div>
               <button
@@ -592,36 +662,95 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       )}
 
       {tab === 'SORTEO' && (
-        <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 max-w-2xl space-y-4">
-          <h3 className="text-lg font-extrabold text-white">
-            Validación de Resultado Oficial — Lotería Nacional
-          </h3>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            Solo el <strong>Admin Principal</strong> decide cuándo ejecutar el cierre. Si el número oficial de la Lotería Nacional no corresponde a un boleto <strong>PAGADO</strong>, el evento no cierra y continúa hacia la siguiente sesión oficial.
-          </p>
+        <div className="space-y-6">
+          <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 max-w-2xl space-y-4">
+            <h3 className="text-lg font-extrabold text-white">
+              Validación de Resultado Oficial — Lotería Nacional
+            </h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Solo el <strong>Admin Principal</strong> decide cuándo ejecutar el cierre. Si el número
+              oficial de la Lotería Nacional no corresponde a un boleto <strong>PAGADO</strong>, el
+              evento no cierra y continúa hacia la siguiente sesión oficial.
+            </p>
 
-          <form onSubmit={handleDrawSubmit} className="flex gap-3">
-            <input
-              type="text"
-              value={lotteryNumber}
-              onChange={(e) => setLotteryNumber(e.target.value.replace(/\D/g, ''))}
-              placeholder="Ej. 0007 (Pagado) o 0001 (Disponible)"
-              className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono"
-            />
-            <button
-              type="submit"
-              disabled={actorRole !== 'Admin Principal' || activeEvent.status === 'FINISHED'}
-              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs"
-            >
-              Verificar Resultado
-            </button>
-          </form>
+            <form onSubmit={handleDrawSubmit} className="flex gap-3">
+              <input
+                type="text"
+                value={lotteryNumber}
+                onChange={(e) => setLotteryNumber(e.target.value.replace(/\D/g, ''))}
+                placeholder="Ej. 0007 (Pagado) o 0001 (Disponible)"
+                className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white font-mono"
+              />
+              <button
+                type="submit"
+                disabled={
+                  actorRole !== 'Admin Principal' ||
+                  !activeEvent ||
+                  activeEvent.status === 'FINISHED' ||
+                  isEvaluatingDraw
+                }
+                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs"
+              >
+                {isEvaluatingDraw ? 'Verificando...' : 'Verificar Resultado'}
+              </button>
+            </form>
 
-          {drawResultMsg && (
-            <div className="p-4 rounded-xl bg-slate-950 border border-amber-500/40 text-xs text-amber-200">
-              {drawResultMsg}
+            {drawResultMsg && (
+              <div className="p-4 rounded-xl bg-slate-950 border border-amber-500/40 text-xs text-amber-200">
+                {drawResultMsg}
+              </div>
+            )}
+          </div>
+
+          <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 max-w-3xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-white">
+                  Registro Ligero de Ganadores
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Solo guarda número, nombre y boletos. Puedes eliminar registros cuando quieras.
+                </p>
+              </div>
             </div>
-          )}
+
+            {winners.length === 0 ? (
+              <p className="text-xs text-slate-400">No hay ganadores registrados todavía.</p>
+            ) : (
+              <div className="space-y-3">
+                {winners.map((w) => (
+                  <div
+                    key={w.id}
+                    className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="space-y-1 text-xs">
+                      <p className="font-bold text-white">
+                        {w.winnerName}{' '}
+                        <span className="font-mono text-amber-300">#{w.winningNumber}</span>
+                      </p>
+                      <p className="text-slate-400">
+                        Boletos:{' '}
+                        <span className="font-mono text-emerald-400">
+                          {w.ticketNumbers.join(', ')}
+                        </span>{' '}
+                        • {w.eventTitle}
+                      </p>
+                    </div>
+
+                    {onDeleteWinner && actorRole === 'Admin Principal' && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteWinner(w.id)}
+                        className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 font-bold text-xs flex items-center gap-1 self-start sm:self-center"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Eliminar
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -631,7 +760,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           className="p-6 rounded-2xl bg-slate-900 border border-slate-800 max-w-2xl space-y-4"
         >
           <h3 className="text-lg font-extrabold text-white">
-            Crear y Publicar Nueva Rifa (Sin Borradores)
+            Crear y Publicar Nueva Rifa (Reemplaza el Evento Anterior)
           </h3>
           <div>
             <label className="block text-xs text-slate-300 mb-1">Título del Premio / Rifa</label>
@@ -678,10 +807,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
           <button
             type="submit"
-            disabled={actorRole !== 'Admin Principal'}
+            disabled={actorRole !== 'Admin Principal' || isCreatingEvent}
             className="px-6 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs"
           >
-            Publicar Rifa Inmediatamente
+            {isCreatingEvent ? 'Publicando...' : 'Publicar Rifa Inmediatamente'}
           </button>
         </form>
       )}
@@ -693,7 +822,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <History className="w-4 h-4 text-amber-400" /> Bitácora de Auditoría Administrativa
             </h3>
             {auditLogs.map((log) => (
-              <div key={log.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
+              <div
+                key={log.id}
+                className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1"
+              >
                 <div className="flex justify-between text-amber-400 font-bold">
                   <span>{log.action}</span>
                   <span>{log.timestamp}</span>
@@ -706,15 +838,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
           <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
             <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
-              <MessageSquare className="w-4 h-4 text-emerald-400" /> Notificaciones WhatsApp (Solo 3 Eventos)
+              <MessageSquare className="w-4 h-4 text-emerald-400" /> Notificaciones WhatsApp (Solo
+              3 Eventos)
             </h3>
             {whatsappLogs.length === 0 ? (
               <p className="text-xs text-slate-400">
-                Aún no se disparan notificaciones en esta sesión. (Nunca se envían recordatorios ni avisos de expiración).
+                Aún no se disparan notificaciones en esta sesión. (Nunca se envían recordatorios ni
+                avisos de expiración).
               </p>
             ) : (
               whatsappLogs.map((w) => (
-                <div key={w.id} className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1">
+                <div
+                  key={w.id}
+                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs space-y-1"
+                >
                   <div className="flex justify-between text-emerald-400 font-bold">
                     <span>{w.type}</span>
                     <span>Para: {w.to}</span>
